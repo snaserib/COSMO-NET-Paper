@@ -2,6 +2,7 @@
 Plots/
 Evaluations/
 Data/Profiles/
+**/Folds/
 
 # --- Python ---
 __pycache__/
@@ -21,7 +22,7 @@ env/
 
 # --- Jupyter ---
 .ipynb_checkpoints/
-*.ipynb
+#*.ipynb
 
 # --- PyTorch ---
 *.pt
