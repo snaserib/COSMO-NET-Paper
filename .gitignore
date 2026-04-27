@@ -1,0 +1,51 @@
+# --- Output directories (large generated artifacts) ---
+Plots/
+Evaluations/
+Data/Profiles/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+.env
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+*.ipynb
+
+# --- PyTorch ---
+*.pt
+*.pth
+
+# --- TensorFlow / Keras ---
+*.h5
+*.hdf5
+*.pb
+*.ckpt
+*.ckpt.*
+checkpoint
+
+# --- Log files ---
+*.log
+*.out
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- IDEs ---
+.vscode/
+.idea/
+*.swp
+*.swo
