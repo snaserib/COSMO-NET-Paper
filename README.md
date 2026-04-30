@@ -274,6 +274,77 @@ The module exposes functions for computing activity coefficients (ln γ) and sol
 
 ---
 
+## DeepChem Modifications
+
+Two files in the DeepChem library were modified to better suit the chemistry of COSMO-relevant organic molecules.
+
+### `deepchem/feat/molecule_featurizers/dmpnn_featurizer.py` — `GraphConvConstants`
+
+The DMPNN atom featurisation constants were updated to restrict the atom type vocabulary to the eight elements relevant to the training set and to set the atom feature dimension explicitly.
+
+**Changes vs. original DeepChem:**
+
+| Constant | Original | Modified |
+|----------|----------|----------|
+| `MAX_ATOMIC_NUM` | 100 (full periodic table) | — (replaced by `ALLOWED_ATOMS`) |
+| `ALLOWED_ATOMS` | not defined | `['C', 'N', 'O', 'S', 'F', 'P', 'Cl', 'Br']` |
+| `ATOM_FDIM` | computed from feature dict (~72) | hardcoded to `35` |
+
+`ATOM_FDIM = 35` reflects the condensed feature vector: 8 allowed atom types (no unknown bin needed for elements already filtered) + degree (6) + formal charge (5) + chiral tag (4) + num Hs (5) + hybridisation with unknown (6) + aromaticity (1) + scaled mass (1).
+
+---
+
+### `deepchem/models/torch_models/layers.py` — `PositionwiseFeedForward.forward`
+
+The FFN `forward` method used by the DMPNN was modified to apply a `softplus` activation to the final output, ensuring non-negative predictions for sigma profile values.
+
+**Original behaviour (commented out):**
+```python
+# last layer returns raw logits — can be negative
+return self.linears[-1](x)
+```
+
+**Modified behaviour:**
+```python
+x = self.linears[-1](x)
+x = torch.nn.functional.softplus(x)  # ensures non-negative output
+return x
+```
+
+`softplus` (i.e. `log(1 + exp(x))`) is a smooth, non-negative, and everywhere-differentiable surrogate for ReLU. Using it at the output layer enforces the physical constraint that sigma profile densities `p(σ) ≥ 0` without saturating gradients, which would occur with a hard ReLU.
+
+---
+
+### `deepchem/feat/graph_features.py` — `atom_features`
+
+The atom feature vector was restructured to focus on the eight elements that cover the vast majority of organic molecules in the training set, and atom mass was added as an additional continuous feature.
+
+**Changes vs. original DeepChem:**
+
+| Feature | Original | Modified |
+|---------|----------|----------|
+| Atom symbol list | ~44 elements (includes many metals) | 8 elements: `C, N, O, S, F, P, Cl, Br` |
+| Formal charge | `one_of_k_encoding_unk` with range `[-1,1,2,3,-2]` | `one_of_k_encoding` with `[-2,-1,0,1,2]` |
+| Atom mass | not included | `atom.GetMass() × 0.01` (appended as scalar) |
+
+The reduced atom type list lowers the input dimensionality while retaining full coverage of the dataset's chemical space. Formal charge is encoded without an "unknown" catch-all bin since charges outside ±2 do not appear in the training data. Scaled atomic mass provides a continuous physicochemical signal that helps distinguish elements with similar graph connectivity (e.g. C vs. Si, N vs. P).
+
+### `deepchem/models/graph_models.py` — `_GraphConvKerasModel`
+
+The Keras subclassing model was modified to expose the graph-level neural fingerprint (the output of `GraphGather`) alongside the task predictions in all operating modes.
+
+**Changes vs. original DeepChem:**
+
+| Mode | Original output | Modified output |
+|------|-----------------|-----------------|
+| Classification | `[output, logits]` | `[output, logits, neural_fingerprint]` |
+| Regression (no uncertainty) | `[output]` | `[output, neural_fingerprint]` |
+| Regression (with uncertainty) | `[output, var, output, log_var]` | `[output, var, output, log_var, neural_fingerprint]` |
+
+Additionally, the regression head uses a `tf.nn.softplus` activation so that raw predictions are strictly non-negative, which is appropriate for sigma profile values that represent surface charge density magnitudes. Exposing the `neural_fingerprint` tensor enables downstream analysis (e.g. UMAP visualisation, latent-space similarity search) without re-running the model.
+
+---
+
 ## Results
 
 Trained models and evaluation outputs are stored under `Training/{MODEL}/` subdirectories.
@@ -285,11 +356,19 @@ Trained models and evaluation outputs are stored under `Training/{MODEL}/` subdi
 If you use this code or the trained models in your research, please cite:
 
 ```bibtex
-@article{cosmonet2026,
-  title   = {COSMO-NET: Neural Network Prediction of COSMO Sigma Profiles},
-  author  = {Naseri Boroujeni, Saman},
-  year    = {2026}
-}
+@article{
+doi:10.26434/chemrxiv.10002069/v1,
+author = {Saman Naseri Boroujeni  and George Jackson  and Amparo Galindo  and Claire S Adjiman },
+title = {COSMO-NET: Fast and Accurate Machine Learning Surrogates for COSMO-based Molecular Descriptors},
+journal = {ChemRxiv},
+volume = {2026},
+number = {0209},
+pages = {},
+year = {2026},
+doi = {10.26434/chemrxiv.10002069/v1},
+URL = {https://chemrxiv.org/doi/abs/10.26434/chemrxiv.10002069/v1},
+eprint = {https://chemrxiv.org/doi/pdf/10.26434/chemrxiv.10002069/v1},
+abstract = {Accurate predictive thermodynamic models are essential tools for the computational design of new molecules. Models based on COnductor-like Screening Models (COSMO), such as COSMO-SAC and COSMO-RS, are well-suited for this purpose but require computationally expensive quantum mechanical (QM) calculations to generate key properties-the surface charge density distribution (p(σ)), the surface area (A) and the cavity volume (V)-for each molecule. Here we develop graph-based neural network surrogate models, based on a directed message passing neural network (DMPNN) and a graph convolutional network (GCN), to predict these molecular properties rapidly and accurately. We train the models on a dataset of over 16,000 compounds generated through an automated QM calculation pipeline. The DMPNN model outperforms GCN for probability of surface charge density prediction, while the GCN shows higher accuracy for surface area and cavity volume. We build on these strengths to propose a hybrid model, COSMO-NET. When applied to predict octanol-water partition coefficients, COSMO-NET achieves a mean absolute error (MAE) of 0.31 compared to 0.34 and 0.36 for DMPNN and GCN, respectively. These results demonstrate that machine learning surrogates can replace costly QM calculations while maintaining accuracy, supporting the discovery of new molecules and the evaluation of their performance.}}
 ```
 
 ---
