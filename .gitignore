@@ -1,9 +1,7 @@
 # --- Output directories (large generated artifacts) ---
 Plots/
-Evaluations/
+Evaluations/Profiles/
 Data/Profiles/
-#**/Folds/
-#**/GCN/
 
 # --- Python ---
 __pycache__/
