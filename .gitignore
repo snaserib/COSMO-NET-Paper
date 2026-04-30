@@ -2,7 +2,8 @@
 Plots/
 Evaluations/
 Data/Profiles/
-**/Folds/
+#**/Folds/
+**/GCN/
 
 # --- Python ---
 __pycache__/
@@ -25,8 +26,9 @@ env/
 #*.ipynb
 
 # --- PyTorch ---
-*.pt
+
 *.pth
+*.pt
 
 # --- TensorFlow / Keras ---
 *.h5
