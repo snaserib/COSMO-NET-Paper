@@ -28,7 +28,7 @@ env/
 # --- PyTorch ---
 
 *.pth
-*.pt
+#*.pt
 
 # --- TensorFlow / Keras ---
 *.h5
