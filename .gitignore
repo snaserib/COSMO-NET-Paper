@@ -3,7 +3,7 @@ Plots/
 Evaluations/
 Data/Profiles/
 #**/Folds/
-**/GCN/
+#**/GCN/
 
 # --- Python ---
 __pycache__/
