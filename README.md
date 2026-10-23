@@ -276,72 +276,310 @@ The module exposes functions for computing activity coefficients (ln γ) and sol
 
 ## DeepChem Modifications
 
-Two files in the DeepChem library were modified to better suit the chemistry of COSMO-relevant organic molecules.
+Four files in the installed DeepChem package (`deepchem==2.8.0`) are modified directly in `site-packages` — two for DMPNN, two for GCN — to restrict atom featurisation to the eight elements present in the training set (`C, N, O, S, F, P, Cl, Br`) and to enforce non-negative outputs, consistent with sigma-profile densities `p(σ) ≥ 0`. In each modified module the original DeepChem function is kept in place under a new name (or left untouched but unused) rather than deleted, so the change is additive.
 
-### `deepchem/feat/molecule_featurizers/dmpnn_featurizer.py` — `GraphConvConstants`
+**These are live edits to the installed package, not a vendored fork or patch file** — they do not survive `pip install --upgrade deepchem` or a fresh `pip install -r requirements.txt` into a new environment. The code blocks below are copied verbatim from the currently-installed, working `.venv` (byte-for-byte, verified against the checkpoints under `Training/`), so reproducing them is a matter of locating each file under `site-packages/deepchem/` and applying the edit shown — either by pasting the "add this" blocks in at the indicated location, or replacing the named function/line entirely where noted.
 
-The DMPNN atom featurisation constants were updated to restrict the atom type vocabulary to the eight elements relevant to the training set and to set the atom feature dimension explicitly.
+```bash
+python -c "import deepchem, os; print(os.path.dirname(deepchem.__file__))"
+```
 
-**Changes vs. original DeepChem:**
+### 1. `deepchem/feat/molecule_featurizers/dmpnn_featurizer.py` (DMPNN)
 
-| Constant | Original | Modified |
-|----------|----------|----------|
-| `MAX_ATOMIC_NUM` | 100 (full periodic table) | — (replaced by `ALLOWED_ATOMS`) |
-| `ALLOWED_ATOMS` | not defined | `['C', 'N', 'O', 'S', 'F', 'P', 'Cl', 'Br']` |
-| `ATOM_FDIM` | computed from feature dict (~72) | hardcoded to `35` |
+**Step 1 — rename the existing `atom_features` function** (leave its body untouched) so the new one below can take over the name without deleting the original:
 
-`ATOM_FDIM = 35` reflects the condensed feature vector: 8 allowed atom types (no unknown bin needed for elements already filtered) + degree (6) + formal charge (5) + chiral tag (4) + num Hs (5) + hybridisation with unknown (6) + aromaticity (1) + scaled mass (1).
+```python
+def atom_features_deepchem(   # renamed from: def atom_features(
+        atom: RDKitAtom,
+        functional_groups: Optional[List[int]] = None,
+        only_atom_num: bool = False) -> Sequence[Union[bool, int, float]]:
+    ...  # body unchanged
+```
+
+**Step 2 — in `GraphConvConstants`**, add `ALLOWED_ATOMS` and hardcode `ATOM_FDIM` (leave `MAX_ATOMIC_NUM` / `ATOM_FEATURES['atomic_num']` in place — they're unused by the new code path but nothing else references removing them):
+
+```python
+class GraphConvConstants(object):
+    """
+    A class for holding featurization parameters.
+    """
+
+    MAX_ATOMIC_NUM = 100
+    ATOM_FEATURES: Dict[str, List[int]] = {
+        'atomic_num': list(range(MAX_ATOMIC_NUM)),
+        'degree': [0, 1, 2, 3, 4, 5],
+        'formal_charge': [-1, -2, 1, 2, 0],
+        'chiral_tag': [0, 1, 2, 3],
+        'num_Hs': [0, 1, 2, 3, 4]
+    }
+    ATOM_FEATURES_HYBRIDIZATION: List[str] = [
+        "SP", "SP2", "SP3", "SP3D", "SP3D2"
+    ]
+    # Dimension of atom feature vector
+    #ATOM_FDIM = sum(len(choices) + 1 for choices in ATOM_FEATURES.values()
+    #               ) + len(ATOM_FEATURES_HYBRIDIZATION) + 1 + 2
+    ALLOWED_ATOMS = ['C', 'N', 'O', 'S', 'F', 'P', 'Cl', 'Br']
+    #CUSTOM_ATOM_FEATURE_SIZE = 8  # new atom type vector size
+    #ATOM_FDIM = CUSTOM_ATOM_FEATURE_SIZE \
+    #    + sum(len(ATOM_FEATURES[k]) for k in ['degree', 'formal_charge', 'chiral_tag', 'num_Hs']) \
+    #    + len(ATOM_FEATURES_HYBRIDIZATION) + 1 + 1
+    ATOM_FDIM = 35
+
+    # len(choices) +1 and len(ATOM_FEATURES_HYBRIDIZATION) +1 to include room for unknown set
+    # + 2 at end for is_in_aromatic and mass
+    BOND_FDIM = 14
+
+    # ... FEATURE_GENERATORS dict below is unchanged ...
+```
+
+`ATOM_FDIM = 35` = 8 (atom type, no unknown bin) + 6 (degree) + 5 (formal charge) + 4 (chiral tag) + 5 (num Hs) + 5 (hybridization) + 1 (aromaticity) + 1 (scaled mass).
+
+**Step 3 — add this new helper and new `atom_features` function** right after the renamed `atom_features_deepchem` (i.e. directly before `def bond_features(...)`):
+
+```python
+def get_atom_type_one_hot(atom: RDKitAtom,
+                          allowable_atoms: List[str]) -> List[int]:
+    atom_symbol = atom.GetSymbol()
+    return one_hot_encode(atom_symbol, allowable_atoms, include_unknown_set=False)
+
+def atom_features(
+        atom: RDKitAtom,
+        functional_groups: Optional[List[int]] = None,
+        only_atom_num: bool = False) -> Sequence[Union[bool, int, float]]:
+    """Helper method used to compute atom feature vector.
+
+    Deepchem already contains an atom_features function, however we are defining a new one here due to the need to handle features specific to DMPNN.
+
+    Parameters
+    ----------
+    atom: RDKitAtom
+        Atom to compute features on.
+    functional_groups: List[int]
+        A k-hot vector indicating the functional groups the atom belongs to.
+        Default value is None
+    only_atom_num: bool
+        Toggle to build a feature vector for an atom containing only the atom number information.
+
+    Returns
+    -------
+    features: Sequence[Union[bool, int, float]]
+        A list of atom features.
+
+    Examples
+    --------
+    >>> import deepchem as dc
+    >>> from rdkit import Chem
+    >>> mol = Chem.MolFromSmiles('C')
+    >>> atom = mol.GetAtoms()[0]
+    >>> features = dc.feat.molecule_featurizers.dmpnn_featurizer.atom_features(atom)
+    >>> type(features)
+    <class 'list'>
+    >>> len(features)
+    133
+
+    """
+
+    if atom is None:
+        features: Sequence[Union[bool, int,
+                                 float]] = [0] * GraphConvConstants.ATOM_FDIM
+
+    elif only_atom_num:
+        features = []
+        features += get_atomic_num_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES['atomic_num'])
+        features += [0] * (
+            GraphConvConstants.ATOM_FDIM - GraphConvConstants.MAX_ATOMIC_NUM - 1
+        )  # set other features to zero
+
+    else:
+        features = []
+        features += get_atom_type_one_hot(atom, GraphConvConstants.ALLOWED_ATOMS)
+        features += get_atom_total_degree_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES['degree'], include_unknown_set=False)
+        features += get_atom_formal_charge_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES['formal_charge'], include_unknown_set=False)
+        features += get_atom_chiral_tag_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES['chiral_tag'], include_unknown_set=False)
+        features += get_atom_total_num_Hs_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES['num_Hs'], include_unknown_set=False)
+        features += get_atom_hybridization_one_hot(
+            atom, GraphConvConstants.ATOM_FEATURES_HYBRIDIZATION, include_unknown_set=False)
+        features += get_atom_is_in_aromatic_one_hot(atom)
+        features = [int(feature) for feature in features]
+        features += get_atom_mass(atom)
+
+        if functional_groups is not None:
+            features += functional_groups
+    return features
+```
+
+Note: the `only_atom_num=True` branch above still calls the old atomic-number logic (`get_atomic_num_one_hot` / `MAX_ATOMIC_NUM`) — it was left as-is because it isn't exercised by the standard training path, not updated to use `ALLOWED_ATOMS`. `one_hot_encode` is already imported at the top of this file (`from deepchem.utils.molecule_feature_utils import one_hot_encode`), so no new imports are needed.
 
 ---
 
-### `deepchem/models/torch_models/layers.py` — `PositionwiseFeedForward.forward`
+### 2. `deepchem/models/torch_models/layers.py` — `PositionwiseFeedForward.forward` (DMPNN)
 
-The FFN `forward` method used by the DMPNN was modified to apply a `softplus` activation to the final output, ensuring non-negative predictions for sigma profile values.
+Replace the entire `forward` method of `PositionwiseFeedForward` with:
 
-**Original behaviour (commented out):**
 ```python
-# last layer returns raw logits — can be negative
-return self.linears[-1](x)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.n_layers:
+            return x
+        if self.n_layers == 1:
+            if self.dropout_at_input_no_act:
+                x = self.linears[0](self.dropout_p[0](x))
+            else:
+                x = self.dropout_p[0](self.activation(self.linears[0](x)))
+        else:
+            if self.dropout_at_input_no_act:
+                x = self.dropout_p[0](x)
+            for i in range(self.n_layers - 1):
+                x = self.dropout_p[i](self.activation(self.linears[i](x)))
+            x = self.linears[-1](x)  # last linear, no activation by default
+        # Apply ReLU to ensure non-negative outputs explicitly:
+        x = torch.nn.functional.softplus(x)
+        return x
 ```
 
-**Modified behaviour:**
-```python
-x = self.linears[-1](x)
-x = torch.nn.functional.softplus(x)  # ensures non-negative output
-return x
-```
-
-`softplus` (i.e. `log(1 + exp(x))`) is a smooth, non-negative, and everywhere-differentiable surrogate for ReLU. Using it at the output layer enforces the physical constraint that sigma profile densities `p(σ) ≥ 0` without saturating gradients, which would occur with a hard ReLU.
+Both the `n_layers == 1` and `n_layers > 1` branches compute into a local `x`, with a single `torch.nn.functional.softplus(x)` applied to the final output before returning — regardless of which branch runs. This matters because the DMPNN readout is configured with `FFN layers: 1` (see [Model Architecture Details](#dmpnn)), which takes the `n_layers == 1` branch — patching only the multi-layer branch would not have affected the model actually used for training.
 
 ---
 
-### `deepchem/feat/graph_features.py` — `atom_features`
+### 3. `deepchem/feat/graph_features.py` — `atom_features_1` (GCN)
 
-The atom feature vector was restructured to focus on the eight elements that cover the vast majority of organic molecules in the training set, and atom mass was added as an additional continuous feature.
+**Step 1 — add this new function** directly after the existing `atom_features` function (which is left untouched but becomes unused for GCN):
 
-**Changes vs. original DeepChem:**
+```python
+def atom_features_1(atom,
+                  bool_id_feat=False,
+                  explicit_H=False,
+                  use_chirality=False):
+    """Helper method used to compute per-atom feature vectors.
 
-| Feature | Original | Modified |
-|---------|----------|----------|
-| Atom symbol list | ~44 elements (includes many metals) | 8 elements: `C, N, O, S, F, P, Cl, Br` |
-| Formal charge | `one_of_k_encoding_unk` with range `[-1,1,2,3,-2]` | `one_of_k_encoding` with `[-2,-1,0,1,2]` |
-| Atom mass | not included | `atom.GetMass() × 0.01` (appended as scalar) |
+    Many different featurization methods compute per-atom features such as ConvMolFeaturizer, WeaveFeaturizer. This method computes such features.
 
-The reduced atom type list lowers the input dimensionality while retaining full coverage of the dataset's chemical space. Formal charge is encoded without an "unknown" catch-all bin since charges outside ±2 do not appear in the training data. Scaled atomic mass provides a continuous physicochemical signal that helps distinguish elements with similar graph connectivity (e.g. C vs. Si, N vs. P).
+    Parameters
+    ----------
+    atom: RDKit.Chem.rdchem.Atom
+        Atom to compute features on.
+    bool_id_feat: bool, optional
+        Return an array of unique identifiers corresponding to atom type.
+    explicit_H: bool, optional
+        If true, model hydrogens explicitly
+    use_chirality: bool, optional
+        If true, use chirality information.
 
-### `deepchem/models/graph_models.py` — `_GraphConvKerasModel`
+    Returns
+    -------
+    features: np.ndarray
+        An array of per-atom features.
 
-The Keras subclassing model was modified to expose the graph-level neural fingerprint (the output of `GraphGather`) alongside the task predictions in all operating modes.
+    Examples
+    --------
+    >>> from rdkit import Chem
+    >>> mol = Chem.MolFromSmiles('CCC')
+    >>> atom = mol.GetAtoms()[0]
+    >>> features = dc.feat.graph_features.atom_features(atom)
+    >>> type(features)
+    <class 'numpy.ndarray'>
+    >>> features.shape
+    (75,)
 
-**Changes vs. original DeepChem:**
+    """
+    if bool_id_feat:
+        return np.array([atom_to_id(atom)])
+    else:
+        from rdkit import Chem
+        results = one_of_k_encoding_unk(
+          atom.GetSymbol(),
+          [
+            'C',
+            'N',
+            'O',
+            'S',
+            'F',
+            'P',
+            'Cl',
+            'Br'
+          ]) + one_of_k_encoding(atom.GetDegree(), [0, 1, 2, 3, 4, 5]) + \
+                one_of_k_encoding(atom.GetFormalCharge(), [-2, -1, 0, 1, 2]) + \
+                one_of_k_encoding_unk(atom.GetHybridization(), [
+                    Chem.rdchem.HybridizationType.SP, Chem.rdchem.HybridizationType.SP2,
+                    Chem.rdchem.HybridizationType.SP3, Chem.rdchem.HybridizationType.SP3D,
+                    Chem.rdchem.HybridizationType.SP3D2
+                  ]) + [atom.GetIsAromatic()]
+        # In case of explicit hydrogen(QM8, QM9), avoid calling `GetTotalNumHs`
+        if not explicit_H:
+            results = results + one_of_k_encoding_unk(atom.GetTotalNumHs(),
+                                                      [0, 1, 2, 3, 4])
+        if use_chirality:
+            results = results + one_of_k_encoding_unk(
+                                atom.GetChiralTag(),
+                                [0, 1, 2, 3])
+        results = results + [atom.GetMass() * 0.01]
+        return np.array(results)
+```
 
-| Mode | Original output | Modified output |
-|------|-----------------|-----------------|
-| Classification | `[output, logits]` | `[output, logits, neural_fingerprint]` |
-| Regression (no uncertainty) | `[output]` | `[output, neural_fingerprint]` |
-| Regression (with uncertainty) | `[output, var, output, log_var]` | `[output, var, output, log_var, neural_fingerprint]` |
+**Step 2 — repoint two call sites** from `atom_features` to `atom_features_1`, one in `ConvMolFeaturizer._featurize` (used by GCN — this is the one that matters for this project) and one in `WeaveFeaturizer._featurize` (incidentally touched since it's in the same file; not used here):
 
-Additionally, the regression head uses a `tf.nn.softplus` activation so that raw predictions are strictly non-negative, which is appropriate for sigma profile values that represent surface charge density magnitudes. Exposing the `neural_fingerprint` tensor enables downstream analysis (e.g. UMAP visualisation, latent-space similarity search) without re-running the model.
+```python
+# in ConvMolFeaturizer._featurize:
+                          (atom_features_1(a, use_chirality=self.use_chirality),   # was: atom_features(a, ...)
+
+# in WeaveFeaturizer._featurize:
+                      atom_features_1(a,                                          # was: atom_features(a,
+                                    explicit_H=self.explicit_H,
+                                    use_chirality=self.use_chirality))
+```
+
+| Feature | Original (`atom_features`) | New (`atom_features_1`) |
+|---------|------------------------------|--------------------------|
+| Atom symbol | ~44 elements incl. metals, via `one_of_k_encoding_unk` | 8 elements `C, N, O, S, F, P, Cl, Br`, still via `one_of_k_encoding_unk` (out-of-vocabulary atoms silently map to the last bucket rather than erroring) |
+| Formal charge | Raw scalars: `[atom.GetFormalCharge(), atom.GetNumRadicalElectrons()]` | One-hot: `one_of_k_encoding(atom.GetFormalCharge(), [-2, -1, 0, 1, 2])`; radical electron count dropped |
+| Atom mass | Not included | `atom.GetMass() * 0.01` appended at the end |
+| Degree / hybridization / aromaticity / num Hs / chirality | unchanged | unchanged |
+
+Resulting feature length is 35-dimensional with `use_chirality=True` (as used in training), matching `number_atom_features=35` passed to `GraphConvModel` in the `Training/GCN/*.py` scripts.
+
+---
+
+### 4. `deepchem/models/graph_models.py` — `_GraphConvKerasModel.__init__` (GCN)
+
+Inside the `else` branch of the mode check (regression mode), change:
+
+```python
+# was:
+            self.regression_dense = Dense(n_tasks)
+# now:
+            self.regression_dense = Dense(n_tasks, activation=tf.nn.softplus)
+```
+
+This mirrors the DMPNN-side fix, ensuring GCN's regression output (sigma profile / area / volume) is non-negative. `tf` is already imported at the top of this file, so no new imports are needed. (Exposing `neural_fingerprint` in the model outputs is native to this DeepChem version — it is not a project-specific change.)
+
+---
+
+### Verifying the patch
+
+After applying all four edits, confirm the feature dimensions match what training expects:
+
+```python
+from rdkit import Chem
+import deepchem as dc
+from deepchem.feat.molecule_featurizers.dmpnn_featurizer import atom_features as dmpnn_atom_features
+from deepchem.feat.graph_features import atom_features_1
+
+atom = Chem.MolFromSmiles('CCOc1ccccc1Cl').GetAtoms()[0]
+assert len(dmpnn_atom_features(atom)) == 35
+assert len(atom_features_1(atom, use_chirality=True)) == 35
+
+featurizer = dc.feat.ConvMolFeaturizer(per_atom_fragmentation=False, use_chirality=True)
+assert featurizer.featurize([Chem.MolFromSmiles('CCOc1ccccc1Cl')])[0].get_atom_features().shape[1] == 35
+
+dmpnn_feat = dc.feat.DMPNNFeaturizer()
+assert dmpnn_feat.featurize(['CCOc1ccccc1Cl'])[0].node_features.shape[1] == 35
+
+print("All feature dimensions OK.")
+```
 
 ---
 
@@ -357,18 +595,19 @@ If you use this code or the trained models in your research, please cite:
 
 ```bibtex
 @article{
-doi:10.26434/chemrxiv.10002069/v1,
+doi:10.1039/d6me00088f,
 author = {Saman Naseri Boroujeni  and George Jackson  and Amparo Galindo  and Claire S Adjiman },
-title = {COSMO-NET: Fast and Accurate Machine Learning Surrogates for COSMO-based Molecular Descriptors},
+title = {COSMO-NET: fast and accurate machine learning surrogates for COSMO-based molecular descriptors},
 journal = {ChemRxiv},
 volume = {2026},
 number = {0209},
 pages = {},
 year = {2026},
-doi = {10.26434/chemrxiv.10002069/v1},
-URL = {https://chemrxiv.org/doi/abs/10.26434/chemrxiv.10002069/v1},
-eprint = {https://chemrxiv.org/doi/pdf/10.26434/chemrxiv.10002069/v1},
-abstract = {Accurate predictive thermodynamic models are essential tools for the computational design of new molecules. Models based on COnductor-like Screening Models (COSMO), such as COSMO-SAC and COSMO-RS, are well-suited for this purpose but require computationally expensive quantum mechanical (QM) calculations to generate key properties-the surface charge density distribution (p(σ)), the surface area (A) and the cavity volume (V)-for each molecule. Here we develop graph-based neural network surrogate models, based on a directed message passing neural network (DMPNN) and a graph convolutional network (GCN), to predict these molecular properties rapidly and accurately. We train the models on a dataset of over 16,000 compounds generated through an automated QM calculation pipeline. The DMPNN model outperforms GCN for probability of surface charge density prediction, while the GCN shows higher accuracy for surface area and cavity volume. We build on these strengths to propose a hybrid model, COSMO-NET. When applied to predict octanol-water partition coefficients, COSMO-NET achieves a mean absolute error (MAE) of 0.31 compared to 0.34 and 0.36 for DMPNN and GCN, respectively. These results demonstrate that machine learning surrogates can replace costly QM calculations while maintaining accuracy, supporting the discovery of new molecules and the evaluation of their performance.}}
+doi = {https://doi.org/10.1039/d6me00088f},
+URL = {https://doi.org/10.1039/d6me00088f,},
+eprint = {https://doi.org/10.1039/d6me00088f,},
+abstract = {Accurate predictive thermodynamic models are essential tools for the computational design of new molecules. Models based on COnductor-like Screening Models (COSMO), such as COSMO-SAC and COSMO-RS, are well-suited for this purpose but require computationally expensive quantum-mechanical (QM) calculations to generate key properties – the surface charge density distribution (p(σ)), the surface area (A) and the cavity volume (V) – for each molecule. Here we develop graph-based neural network surrogate models, based on a directed message passing neural network (DMPNN) and a graph convolutional network (GCN), to predict these molecular properties rapidly and accurately. We train the models on a dataset of over 16 000 compounds generated with an automated QM calculation pipeline. The DMPNN model outperforms GCN for the prediction of the surface charge density, while the GCN provides a higher accuracy for surface area and cavity volume. We build on these strengths to propose a hybrid model: COSMO-NET. When applied to predict octanol–water partition coefficients and solid–liquid solubility across diverse solvents, COSMO-NET consistently outperforms individual models with the ranking: COSMO-NET > DMPNN > GCN > ECFP–MLP. COSMO-NET demonstrates remarkable robustness with minimal performance variation across different data splitting strategies. These results demonstrate that machine-learning surrogates can reliably replace costly QM calculations while maintaining accuracy, enabling the rapid discovery of new molecules and accurate evaluation of their thermodynamic properties.}
+}
 ```
 
 ---

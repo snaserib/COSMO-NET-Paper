@@ -182,21 +182,14 @@ def build_error_df(true, pred, smiles_arr, category, data):
 # Per-fold training + evaluation
 # ---------------------------------------------------------------------------
 
-#MODEL_HPARAMS = dict(
-#    n_tasks                = 51,
-#    dropout                = 0.27187929390683574,
-#    message_passing_steps  = 3,
-#    hidden_size            = 128,
-#    ffn_num_layers         = 3,
-#    ffn_activation         = 'relu',
-#    atom_fdim              = 35,
-#)
 MODEL_HPARAMS = dict(
     n_tasks                = 51,
-    dropout                = 0.1,
-    message_passing_steps  = 3,
-    hidden_size            = 51,
-    ffn_num_layers         = 1,
+    enc_dropout_p          = 0.0,
+    ffn_dropout_p          = 0.0,
+    depth                  = 3,
+    enc_hidden             = 300,
+    ffn_hidden             = 300,
+    ffn_layers             = 3,
     ffn_activation         = 'relu',
     atom_fdim              = 35,
 )
