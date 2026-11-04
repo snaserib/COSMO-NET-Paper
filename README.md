@@ -95,7 +95,7 @@ rdkit          # Molecular fingerprints and operations
 
 ## Data
 
-The main datasets live in `Data/` and are based on COSMO-RS calculations at the BP-TZVP level.
+The main datasets live in `Data/` and are based on COSMO-SAC calculations at the B3LYP/6-31G(d,p) level.
 
 ### CSAC-2002.csv / CSAC-2010.csv
 
