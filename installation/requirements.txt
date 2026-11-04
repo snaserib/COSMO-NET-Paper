@@ -1,0 +1,14 @@
+# COSMO-NET inference environment (Python 3.10).
+# Versions are pinned to the environment the models were trained and tested with.
+# deepchem MUST be 2.8.0: apply_deepchem_patches.py replaces files of that exact version.
+numpy==2.2.6
+pandas==2.3.3
+scipy==1.15.3
+scikit-learn==1.7.2
+matplotlib==3.10.9
+rdkit==2026.3.5
+torch==2.13.0
+torch-geometric==2.8.0.post1  # required by deepchem's DMPNNModel
+tensorflow==2.21.0
+tf_keras==2.21.0
+deepchem==2.8.0

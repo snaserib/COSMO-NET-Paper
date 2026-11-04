@@ -3,6 +3,10 @@ Plots/
 Evaluations/Profiles/
 Data/Profiles/
 
+# --- installation/: downloaded checkpoints and prediction output ---
+installation/checkpoints/
+cosmonet_output/
+
 # --- Python ---
 __pycache__/
 *.py[cod]

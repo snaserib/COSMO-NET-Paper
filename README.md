@@ -63,6 +63,8 @@ COSMO-NET-Paper/
 
 ## Installation
 
+> **Just want sigma profiles for your own molecules?** Follow **[installation/README.md](installation/README.md)**. It sets up an environment with pinned packages and applies the DeepChem modifications for you. One command then downloads the trained models (about 100 MB) and writes `.sigma` files from SMILES. You don't need to retrain or clone the full repository.
+
 ### Prerequisites
 
 - Python 3.8+
