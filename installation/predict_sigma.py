@@ -224,35 +224,81 @@ def featurize(records):
     return X_dmpnn[~failed], X_gcn[~failed], ~failed
 
 
-def predict_target(target, split, X, manifest, ckpt_root, batch_size, workdir):
-    """Fold-averaged prediction for one target, back in physical units."""
-    import numpy as np
+# Fold models stay in this process. The Space predicts many molecules; restoring
+# every fold from disk on each call is most of the wait.
+_FOLD_MODELS = {}
+
+
+def _fold_model(target, split, fold, spec, ckpt_root, batch_size):
+    """Return the restored model for one fold, loading it on first use."""
     import deepchem as dc
-    from deepchem.data import NumpyDataset
     from deepchem.models.torch_models import DMPNNModel
-    from deepchem.trans import MinMaxTransformer, undo_transforms
+
+    first_file = Path(ckpt_root) / fold["files"][0]["path"]
+    key = (split, target, fold["fold"], str(first_file), int(batch_size))
+    cached = _FOLD_MODELS.get(key)
+    if cached is not None:
+        return cached
+    model_dir = os.path.join(tempfile.gettempdir(), "cosmonet_model_dirs",
+                             f"{split}_{target}_{fold['fold']}")
+    os.makedirs(model_dir, exist_ok=True)
+    if spec["family"] == "DMPNN":
+        model = DMPNNModel(**DMPNN_HPARAMS, mode="regression", batch_size=batch_size,
+                           model_dir=model_dir)
+        model.restore(checkpoint=str(first_file))
+    else:  # GCN: TensorFlow checkpoint, restored by its prefix (no extension)
+        model = dc.models.GraphConvModel(**GCN_HPARAMS, mode="regression",
+                                         batch_size=batch_size, model_dir=model_dir)
+        model.restore(checkpoint=str(first_file.with_suffix("")))
+    _FOLD_MODELS[key] = model
+    log.debug(f"  {target:<5} fold {fold['fold']} loaded: {first_file}")
+    return model
+
+
+def load_fold_models(targets, split, manifest, ckpt_root, batch_size):
+    """Restore every fold used for `targets` and keep it for later predictions."""
+    for target in targets:
+        spec = manifest["splits"][split]["targets"][target]
+        for fold in spec["folds"]:
+            _fold_model(target, split, fold, spec, ckpt_root, batch_size)
+            log.info(f"  {target:<5} fold {fold['fold']} ready")
+        for k, why in spec.get("excluded_folds", {}).items():
+            log.info(f"  {target:<5} fold {k} skipped: {why}")
+
+
+def _undo_minmax(prediction, y_min, y_max):
+    """Map one fold's model output from the unit interval back to physical units.
+
+    One molecule is predicted with shape (1, n_tasks). DeepChem's
+    MinMaxTransformer.untransform expands that size-1 axis and returns an
+    (n_tasks, n_tasks) outer product. The row kept for the molecule is then
+    scaled by task 0. Task 0 of a sigma profile has range 0, so that profile
+    is all zeros. Scaling here keeps the prediction shaped (molecules, tasks).
+    """
+    import numpy as np
+
+    values = np.asarray(prediction, dtype=float)
+    low = np.asarray(y_min, dtype=float)
+    high = np.asarray(y_max, dtype=float)
+    return values * (high - low) + low
+
+
+def predict_target(target, split, X, manifest, ckpt_root, batch_size, workdir):
+    """Fold-averaged prediction for one target, back in physical units.
+
+    `workdir` is unused. Models are restored once per process and reused.
+    """
+    del workdir
+    import numpy as np
+    from deepchem.data import NumpyDataset
 
     spec = manifest["splits"][split]["targets"][target]
     fold_predictions = []
     for fold in spec["folds"]:  # failed folds are not listed, so they are skipped
-        k = fold["fold"]
-        # MinMax scaler of this fold's training targets (not stored in the checkpoint).
-        scaler = MinMaxTransformer(transform_y=True, dataset=NumpyDataset(
-            X=np.zeros((2, 1)), y=np.array([fold["y_min"], fold["y_max"]])))
-        model_dir = os.path.join(workdir, f"{target}_{k}")
-        first_file = ckpt_root / fold["files"][0]["path"]
-        if spec["family"] == "DMPNN":
-            model = DMPNNModel(**DMPNN_HPARAMS, mode="regression", batch_size=batch_size,
-                               model_dir=model_dir)
-            model.restore(checkpoint=str(first_file))
-        else:  # GCN: TensorFlow checkpoint, restored by its prefix (no extension)
-            model = dc.models.GraphConvModel(**GCN_HPARAMS, mode="regression",
-                                             batch_size=batch_size, model_dir=model_dir)
-            model.restore(checkpoint=str(first_file.with_suffix("")))
+        model = _fold_model(target, split, fold, spec, ckpt_root, batch_size)
         prediction = model.predict(NumpyDataset(X=X))
-        fold_predictions.append(undo_transforms(prediction, [scaler]))
-        log.info(f"  {target:<5} fold {k} done")
-        log.debug(f"  {target:<5} fold {k} checkpoint: {first_file}")
+        fold_predictions.append(_undo_minmax(prediction, fold["y_min"], fold["y_max"]))
+        log.info(f"  {target:<5} fold {fold['fold']} done")
     for k, why in spec.get("excluded_folds", {}).items():
         log.info(f"  {target:<5} fold {k} skipped: {why}")
     # Densities, area and volume are non-negative; fold averaging plus un-scaling can
@@ -261,7 +307,8 @@ def predict_target(target, split, X, manifest, ckpt_root, batch_size, workdir):
 
 
 # --------------------------------------------------------------------------- output
-def write_sigma_file(path, row, area, volume, profiles):
+def render_sigma_text(row, area, volume, profiles):
+    """COSMO-SAC `.sigma` text. `profiles` are p(σ); the table is p(σ)·A."""
     metadata = {
         "name": row["NAME"], "CAS": "?",
         "area [A^2]": float(area), "volume [A^3]": float(volume),
@@ -270,16 +317,21 @@ def write_sigma_file(path, row, area, volume, profiles):
         "disp. flag": "NHB", "disp. e/kB [K]": 1.0,  # not used by COSMO-SAC 2002/2010
         "INCHIKEY": row["INCHIKEY"], "SMILES": row["CanonicalSMILES"], "INCHI": row["INCHI"],
     }
+    lines = [f"# meta: {json.dumps(metadata)}",
+             "# Rows are given as: sigma [e/A^2] followed by a space, then psigmaA [A^2]"]
+    if len(profiles) == 3:
+        lines.append("# In the case of three sigma profiles, the order is NHB, OH, then OT")
+    else:
+        lines.append("# Single sigma profile (COSMO-SAC 2002 format)")
+    for profile in profiles:
+        for sigma, value in zip(SIGMA_VALUES, profile * area):
+            lines.append(f"{sigma:+.3f} {float(value):.14e}")
+    return "\n".join(lines) + "\n"
+
+
+def write_sigma_file(path, row, area, volume, profiles):
     with open(path, "w", newline="\n") as f:
-        f.write(f"# meta: {json.dumps(metadata)}\n")
-        f.write("# Rows are given as: sigma [e/A^2] followed by a space, then psigmaA [A^2]\n")
-        if len(profiles) == 3:
-            f.write("# In the case of three sigma profiles, the order is NHB, OH, then OT\n")
-        else:
-            f.write("# Single sigma profile (COSMO-SAC 2002 format)\n")
-        for profile in profiles:
-            for sigma, value in zip(SIGMA_VALUES, profile * area):
-                f.write(f"{sigma:+.3f} {float(value):.14e}\n")
+        f.write(render_sigma_text(row, area, volume, profiles))
 
 
 def write_outputs(out_dir, rows, area, volume, profiles, sources, copies):

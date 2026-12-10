@@ -1,4 +1,4 @@
-# meta: {"name": "paracetamol", "CAS": "?", "area [A^2]": 193.77460701218325, "volume [A^3]": 180.6679418929932, "r_av [A]": 1.4333857897825393, "f_decay": 3.57, "sigma_hb [e/A^2]": 0.0084, "averaging": "B3LYP/6-31G", "disp. flag": "NHB", "disp. e/kB [K]": 1.0, "INCHIKEY": "RZVAJINKPMORJF-UHFFFAOYSA-N", "SMILES": "CC(=O)Nc1ccc(O)cc1", "INCHI": "InChI=1S/C8H9NO2/c1-6(10)9-7-2-4-8(11)5-3-7/h2-5,11H,1H3,(H,9,10)"}
+# meta: {"name": "paracetamol", "CAS": "?", "area [A^2]": 193.77460701218325, "volume [A^3]": 180.66794189299316, "r_av [A]": 1.4333857897825393, "f_decay": 3.57, "sigma_hb [e/A^2]": 0.0084, "averaging": "B3LYP/6-31G", "disp. flag": "NHB", "disp. e/kB [K]": 1.0, "INCHIKEY": "RZVAJINKPMORJF-UHFFFAOYSA-N", "SMILES": "CC(=O)Nc1ccc(O)cc1", "INCHI": "InChI=1S/C8H9NO2/c1-6(10)9-7-2-4-8(11)5-3-7/h2-5,11H,1H3,(H,9,10)"}
 # Rows are given as: sigma [e/A^2] followed by a space, then psigmaA [A^2]
 # Single sigma profile (COSMO-SAC 2002 format)
 -0.025 0.00000000000000e+00
@@ -45,7 +45,7 @@
 +0.016 1.38385914717021e-01
 +0.017 5.00821603938531e-02
 +0.018 1.25944442231723e-02
-+0.019 4.53239768079339e-03
++0.019 4.53239768079340e-03
 +0.020 8.87044377434224e-04
 +0.021 2.26146473870208e-04
 +0.022 2.83850125951788e-06
